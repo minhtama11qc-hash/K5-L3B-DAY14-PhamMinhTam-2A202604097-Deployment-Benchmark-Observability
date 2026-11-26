@@ -273,7 +273,56 @@ Header `Server: nginx` cùng các security header (`X-Frame-Options`...) cho th�
 
 ## Part 3: Cloud Deployment
 
-> Theo lộ trình K5, Part 3 làm ở CP6 (sau Part 6) và deploy chính agent Part 6. Phần này sẽ được điền ở CP6.
+> Theo lộ trình K5, Part 3 làm ở CP6 (sau Part 6) và deploy **chính agent Part 6** (`06-lab-complete/`). Chi tiết lệnh, biến môi trường và kết quả test nằm trong [`DEPLOYMENT.md`](DEPLOYMENT.md).
+
+### Exercise 3.1: Railway deployment (nền tảng chính)
+
+- **URL:** https://agent-production-6a3d6163.up.railway.app
+- **Project:** `k5-day14-agent`, gồm service `agent` (build từ `06-lab-complete/Dockerfile` theo `railway.toml`) và service `Redis` (Railway database). `REDIS_URL=${{Redis.REDIS_URL}}` trỏ vào mạng nội bộ `redis.railway.internal:6379`.
+- **Secret:** `AGENT_API_KEY` sinh ngẫu nhiên và chỉ đặt bằng biến môi trường trên Railway, không có trong code hay repo.
+- **Screenshot:** `screenshots/dashboard.png`, `screenshots/running.png`, `screenshots/test.png`
+
+4 lệnh tự kiểm của CP6:
+
+```text
+$ curl -sS -o /dev/null -w '%{http_code}\n' "$BASE/health"
+200
+$ curl -sS -o /dev/null -w '%{http_code}\n' "$BASE/ready"
+200
+$ curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$BASE/ask" -H 'Content-Type: application/json' -d '{"question":"Hello"}'
+401
+$ curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$BASE/ask" -H 'Content-Type: application/json' -H "X-API-Key: $AGENT_API_KEY" -d '{"question":"Hello"}'
+200
+```
+
+Thêm vào đó: `/ready` trả `{"ready":true,"redis":"ok"}`, rate limit trên cloud cho kết quả `200 ×8` rồi `429 ×3`, và `check_production_ready.py --public-url <URL>` báo **PASS 12/12 · 44/44 checks** (gồm `Public URL: GET /health → 200`).
+
+**Gặp phải trong lúc deploy:** CLI Railway 5.75 cảnh báo *"Config as Code (railway.toml) is deprecated... Existing files keep working until 2026-12-01"*. Vì `railway.toml` vẫn hoạt động tới sau hạn nộp bài, và script chấm yêu cầu `railway.toml`, mình giữ file này. Về lâu dài nên chuyển sang `.railway/railway.ts` bằng `railway config migrate`.
+
+### Nền tảng còn lại: so sánh `railway.toml` và `render.yaml`
+
+Cả hai file đều nằm trong `06-lab-complete/`, đều cấu hình đúng và đều qua script chấm. Mình deploy thật lên Railway; `render.yaml` được viết sẵn để có thể deploy Render dưới dạng Blueprint.
+
+| Khía cạnh | `railway.toml` | `render.yaml` | Vì sao khác |
+|---|---|---|---|
+| **Phạm vi** | Chỉ cấu hình **một service** (build và deploy agent) | Mô tả **cả hạ tầng** (Blueprint): service `web` cộng service `keyvalue` (Redis) | Railway tạo Redis bằng lệnh hoặc dashboard (`railway add --database redis`), còn file toml chỉ điều khiển cách build/deploy. Render theo kiểu Infrastructure-as-Code: một file khai báo mọi tài nguyên |
+| **Build** | `[build] builder = "DOCKERFILE"`, `dockerfilePath` | `runtime: docker`, `dockerfilePath`, `dockerContext`, `rootDir: 06-lab-complete` | Render đọc Blueprint ở **gốc repo GitHub**, nên phải chỉ `rootDir` tới thư mục con. Railway CLI upload thẳng thư mục hiện tại (`cd 06-lab-complete && railway up`), nên không cần |
+| **Health check** | `[deploy] healthcheckPath = "/health"`, `healthcheckTimeout = 100` | `healthCheckPath: /health` | Cùng ý tưởng: platform chỉ chuyển traffic sang bản deploy mới khi `/health` trả 200 (deploy không downtime) |
+| **Restart** | `restartPolicyType = "ON_FAILURE"`, `restartPolicyMaxRetries = 3` | Không khai báo (Render tự restart) | Railway cho chỉnh chính sách restart, còn Render dùng mặc định |
+| **Biến môi trường và secret** | **Không có** trong file. Đặt bằng `railway variables` hoặc dashboard; `REDIS_URL=${{Redis.REDIS_URL}}` là tham chiếu sang service khác | Có trong `envVars`. Biến thường ghi `value`; secret dùng **`generateValue: true`** (Render tự sinh) hoặc `sync: false` (nhập tay trên dashboard); `REDIS_URL` dùng `fromService: {type: keyvalue, property: connectionString}` | File `render.yaml` được commit lên Git, nên **không được** ghi giá trị secret. Render giải quyết bằng `generateValue`/`sync: false`. Railway tách hẳn biến ra khỏi file |
+| **Port** | Không khai báo; Railway cấp `PORT`, Dockerfile đọc `${PORT:-8000}` | Không khai báo; Render cũng cấp `PORT` | Cả hai platform đều inject `PORT`, nên CMD phải đọc biến, không được cứng cổng |
+| **Gói và region** | Không có trong file (chọn ở dashboard) | `plan: free`, `region: singapore` | Render cho khai báo cả gói và vị trí trong Blueprint |
+| **Cách deploy** | `railway up` từ máy (CLI upload code) hoặc nối GitHub | Push lên GitHub, rồi Dashboard → New → Blueprint, chọn repo | Railway hợp làm nhanh từ máy local; Render đi theo luồng GitOps |
+
+**Kết luận:** Railway nhanh hơn cho lab, vì một lệnh CLI là có URL và Redis thêm bằng một lệnh nữa. Render mạnh hơn ở chỗ **toàn bộ hạ tầng nằm trong một file được version control**, nên tái tạo được y hệt; đổi lại phải cẩn thận để không ghi secret vào file đó.
+
+### Exercise 3.3: GCP Cloud Run, pipeline CI/CD (đọc `cloudbuild.yaml` và `service.yaml`)
+
+1. **Trigger:** mỗi lần push lên `main`, Cloud Build chạy `cloudbuild.yaml` với 4 bước tuần tự (nối với nhau bằng `waitFor`).
+2. **`test`:** trong container `python:3.11-slim`, chạy `pip install` rồi `pytest tests/`. Test fail thì pipeline **dừng**, không build.
+3. **`build` rồi `push`:** build Docker image gắn 2 tag, `:$COMMIT_SHA` (bất biến, dùng để rollback) và `:latest` (dùng làm `--cache-from` để tăng tốc), rồi push lên Container Registry `gcr.io/$PROJECT_ID/ai-agent`.
+4. **`deploy`:** `gcloud run deploy` lên `asia-southeast1` bằng **đúng image `:$COMMIT_SHA`**, giới hạn 1 vCPU / 512 MiB, `min-instances=1` (tránh cold start), `max-instances=10`, timeout 60 giây. `ENVIRONMENT=production` đặt qua `--set-env-vars`, còn `OPENAI_API_KEY` lấy từ **Secret Manager** (`--set-secrets`), không hardcode.
+5. **`service.yaml`** mô tả cùng service đó theo kiểu IaC (Knative): autoscale 1–10 instance, mỗi instance nhận tối đa 80 request đồng thời (`containerConcurrency: 80`), secret `AGENT_API_KEY` và `OPENAI_API_KEY` lấy qua `secretKeyRef`, `livenessProbe` gọi `/health` mỗi 30 giây, `startupProbe` gọi `/ready` (Cloud Run chỉ đưa traffic vào sau khi `/ready` trả 200). Áp dụng bằng `gcloud run services replace service.yaml`.
 
 ---
 
@@ -788,3 +837,51 @@ Log JSON của agent (mỗi dòng là một object):
 ```
 
 (Dòng `startup` xuất hiện 2 lần vì có 2 uvicorn worker. `key_id` là hash của API key, không phải key thật.)
+
+---
+
+## Part 7: Benchmark & Observability
+
+> Số liệu load test, eval và phân tích nằm trong [`BENCHMARK_REPORT.md`](BENCHMARK_REPORT.md). Mục này chỉ trả lời các câu hỏi của Exercise 7.1.
+
+### Exercise 7.1: Đọc metrics của agent
+
+Chạy v1 (`AGENT_VERSION=v1 PORT=8001`) và v2 (`AGENT_VERSION=v2 PORT=8002`), gọi một lần `/ask` với câu *"Prometheus thu thập metrics như thế nào?"* (v2 trả đúng tài liệu về Prometheus; v1 trả câu chung chung), rồi đọc `curl -s http://localhost:8002/metrics | grep -v "^#"`.
+
+**1. Ví dụ cho mỗi loại metric (lấy từ output thật):**
+
+| Loại | Ví dụ trong output | Ý nghĩa |
+|---|---|---|
+| **Counter** (chỉ tăng) | `http_requests_total{method="POST",route="/ask",status="200"} 1.0`, `llm_tokens_total{model="mock-llm-small",type="input"} 91.0`, `llm_cost_usd_total{model="mock-llm-small"} 4.665e-05` | Đếm dồn từ lúc agent khởi động. Muốn ra "mỗi giây" thì dùng `rate()` |
+| **Gauge** (lên xuống) | `agent_in_flight_requests 0.0`, `agent_info{model="mock-llm-small",version="v2"} 1.0` | Giá trị tại một thời điểm: số request đang xử lý, phiên bản đang chạy |
+| **Histogram** (đếm theo bucket) | `http_request_duration_seconds_bucket{le="0.2",method="POST",route="/ask"} 1.0` (request `/ask` mất khoảng 177 ms nên rơi vào bucket ≤ 0,2 s), kèm `_sum 0.1773` và `_count 1.0` | Từ các bucket tính được percentile bằng `histogram_quantile(0.95, rate(..._bucket[5m]))` |
+
+**2. Nếu dùng `request.url.path` (URL thật) làm label `route` thì sao?**
+
+Mình gọi thử `/wp-admin` và `/.env`. Với code hiện tại, hai request đó được **gộp chung** vào một series:
+
+```text
+http_requests_total{method="GET",route="unmatched",status="404"} 2.0
+```
+
+Nếu dùng URL thật, **mỗi URL lạ sẽ tạo ra một time series mới** cho `http_requests_total`, và **12 series nữa** cho histogram latency (11 bucket cộng `+Inf`, chưa tính `_sum` và `_count`). Một bot quét hàng nghìn URL ngẫu nhiên (`/a1b2c3`...) sẽ đẻ ra hàng chục nghìn series. Đó là **bùng nổ cardinality**:
+- RAM của Prometheus tăng theo số series, đến mức OOM.
+- Query và dashboard chậm đi.
+- Chi phí lưu trữ tăng.
+- Trang `/metrics` của agent phình to.
+
+Kẻ tấn công còn có thể **cố ý** làm sập hệ thống giám sát theo cách này. Vì vậy label chỉ được dùng **giá trị hữu hạn và ít**, như route template (`/ask`), status, model; tuyệt đối không dùng user_id, request_id hay nội dung câu hỏi.
+
+**3. Nhiệm vụ: thêm metric `agent_question_length_chars`.**
+
+Đã thêm vào `06-lab-complete/benchmark-observability/develop/app.py`, kiểu `Histogram` với buckets `(20, 50, 100, 200, 500, 1000, 2000)`, gọi `QUESTION_LENGTH.observe(len(body.question))` ở đầu `/ask`. Output sau một câu hỏi dài 40 ký tự:
+
+```text
+agent_question_length_chars_bucket{le="20.0"} 0.0
+agent_question_length_chars_bucket{le="50.0"} 1.0
+...
+agent_question_length_chars_count 1.0
+agent_question_length_chars_sum 40.0
+```
+
+Dùng Histogram chứ không dùng label `length="40"`, vì độ dài có vô số giá trị, làm label thì sẽ bùng nổ cardinality như câu 2.
