@@ -885,3 +885,28 @@ agent_question_length_chars_sum 40.0
 ```
 
 Dùng Histogram chứ không dùng label `length="40"`, vì độ dài có vô số giá trị, làm label thì sẽ bùng nổ cardinality như câu 2.
+
+---
+
+## AI log
+
+**Công cụ:** Claude Code (Claude Opus 5.5), dùng trong VS Code xuyên suốt CP1–CP8.
+
+**Cách làm việc:** mình giao từng checkpoint cho AI. AI đọc đề, chạy lệnh, viết code và tài liệu. Sau mỗi CP, mình yêu cầu AI giải thích lại từng bước để hiểu và trả lời được khi Lab Coach hỏi. Mọi số liệu trong bài đều là output lệnh chạy trên máy mình, không có số ước lượng.
+
+| CP | Hỏi AI | AI làm / đưa ra | Mình làm và kiểm tra |
+|---|---|---|---|
+| CP1–CP2 (Part 1–2) | Chạy và trả lời Exercise 1.1–2.4 | Chạy bản develop và production, build 2 image, chạy stack Compose; viết câu trả lời | Đọc phần giải thích; đối chiếu số đo MB (1154,3 so với 162,9) với `docker images` |
+| CP3 (Part 4) | Chạy Exercise 4.1–4.4 | Test 401/403/200/429; viết cost guard bằng Redis + Lua | Xem vòng lặp curl ra 429; hiểu vì sao bản mẫu trả 403 khi sai key, còn Part 6 phải trả 401 |
+| CP4 (Part 5) | Chạy Exercise 5.1–5.5 | Test SIGTERM trong container, scale 3 instance, thử failover | Xem output `test_stateless.py`: 5 request đi qua 3 instance mà history vẫn đủ |
+| Môi trường | Cần cài gì cho CP5–CP7 | Cài Ubuntu WSL, Node.js, Railway CLI | **Tự tạo user Ubuntu, bật WSL integration trong Docker Desktop** |
+| CP5 (Part 6) | Hoàn thành `06-lab-complete/` | Viết toàn bộ code các TODO (config, auth, rate limit, cost guard, Dockerfile...) | Đọc giải thích từng file; **script chấm `PASS 12/12` chạy trong WSL trên máy mình**, không sửa script chấm |
+| CP6 (Part 3) | Deploy lên Railway | Tạo project và Redis, đặt biến môi trường, deploy, viết `DEPLOYMENT.md` | **Tự đăng nhập Railway**; hỏi lại khi mở URL không thấy giao diện (hiểu ra agent là API); **phát hiện và yêu cầu chỉ push lên repo của mình**; tự chụp ảnh dashboard Railway |
+| CP7–CP8 (Part 7) | Benchmark, eval, observability | Chạy load test, eval, sửa KB, dựng stack, làm thí nghiệm alert, chụp 4 ảnh bằng Chrome headless | Đọc phân tích; hiểu vì sao SLO đặt theo p95/p99 và vì sao scale không tăng RPS |
+
+**Lỗi AI tự phát hiện và sửa:**
+- Lệnh `docker compose run locust` tự reset số replica, làm sai benchmark scaling. Đã đo lại với `--no-deps`.
+- Dockerfile mẫu Part 7 thiếu `PYTHONUSERBASE`.
+- 12 span Jaeger bị lệch do đồng hồ VM nhảy.
+
+**Secret:** API key Railway do AI sinh ngẫu nhiên, chỉ đặt bằng biến môi trường trên Railway. Đã quét toàn repo trước mỗi lần push: không có key hay `.env`.
